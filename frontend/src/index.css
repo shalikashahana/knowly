@@ -1,0 +1,146 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ═══════════════════════════════════════════════════════════════
+   DESIGN TOKEN LAYER — CSS custom properties
+   All Tailwind color tokens reference these vars.
+   ═══════════════════════════════════════════════════════════════ */
+
+@layer base {
+
+  /* ── Light theme (default) ─────────────────────────────────── */
+  :root {
+    color-scheme: light;
+
+    /* Surfaces */
+    --color-bg:         220 20% 98%;   /* #F8F9FB – near-white warm */
+    --color-bg-muted:   220 16% 95%;   /* #EFF1F5 – sidebar / cards */
+    --color-bg-subtle:  220 14% 92%;   /* #E8EAEF – hover states    */
+
+    /* Borders */
+    --color-border:       220 14% 88%;  /* subtle */
+    --color-border-strong:220 14% 76%;  /* visible */
+
+    /* Text */
+    --color-text-primary:   220 30% 10%; /* ~#131824 – high contrast  */
+    --color-text-secondary: 220 15% 36%; /* #4E5668 – secondary info  */
+    --color-text-tertiary:  220 10% 56%; /* #818899 – placeholders    */
+    --color-text-disabled:  220  8% 72%; /* #ABAEB7 – disabled        */
+    --color-text-inverse:   0 0% 100%;   /* white on dark surfaces    */
+
+    /* Accent – Indigo #5B5BD6 → HSL 240 63% 60% */
+    --color-accent:        240 63% 60%;  /* #5B5BD6 */
+    --color-accent-hover:  240 63% 54%;  /* slightly darker           */
+    --color-accent-subtle: 240 63% 97%;  /* very light indigo tint    */
+    --color-accent-muted:  240 50% 90%;  /* muted indigo              */
+
+    /* Semantic */
+    --color-success: 142 71% 38%;
+    --color-warning:  38 92% 50%;
+    --color-danger:   0  84% 55%;
+    --color-info:   199  89% 48%;
+
+    /* Misc */
+    --sidebar-width: 260px;
+    --topbar-height:  52px;
+    --radius-base:     8px;
+  }
+
+  /* ── Dark theme ────────────────────────────────────────────── */
+  .dark {
+    color-scheme: dark;
+
+    --color-bg:         224 20% 10%;   /* #14161F – near-black      */
+    --color-bg-muted:   224 18% 13%;   /* #1A1D29 – sidebar / cards */
+    --color-bg-subtle:  224 16% 17%;   /* #21252F – hover states    */
+
+    --color-border:       224 14% 22%;  /* subtle */
+    --color-border-strong:224 14% 32%;  /* visible */
+
+    --color-text-primary:   220 20% 94%; /* #ECEFF6 */
+    --color-text-secondary: 220 12% 68%; /* #A3ABBE */
+    --color-text-tertiary:  220  8% 48%; /* #71788A */
+    --color-text-disabled:  220  6% 32%; /* #4B5060 */
+    --color-text-inverse:   220 30% 10%;
+
+    --color-accent:        240 65% 68%;  /* lighter on dark bg */
+    --color-accent-hover:  240 65% 74%;
+    --color-accent-subtle: 240 40% 18%;
+    --color-accent-muted:  240 40% 25%;
+
+    --color-success: 142 60% 50%;
+    --color-warning:  38 85% 60%;
+    --color-danger:   0  78% 62%;
+    --color-info:   199  80% 58%;
+  }
+
+  /* ── Base element styles ───────────────────────────────────── */
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-bg text-text-primary font-sans text-sm leading-relaxed;
+    transition: background-color 200ms, color 200ms;
+  }
+
+  /* ── Focus ring (accessible, branded) ──────────────────────── */
+  :focus-visible {
+    outline: 2px solid hsl(var(--color-accent));
+    outline-offset: 2px;
+    border-radius: var(--radius-base);
+  }
+
+  /* ── Scrollbar (subtle) ─────────────────────────────────────── */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--color-border-strong)) transparent;
+  }
+  *::-webkit-scrollbar { width: 6px; height: 6px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background: hsl(var(--color-border-strong));
+    border-radius: 999px;
+  }
+
+  /* ── Selection colour ───────────────────────────────────────── */
+  ::selection {
+    background: hsl(var(--color-accent) / 0.2);
+    color: hsl(var(--color-text-primary));
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   COMPONENT LAYER — reusable utility classes
+   ═══════════════════════════════════════════════════════════════ */
+
+@layer components {
+  /* Glass-morphism card helper */
+  .card-glass {
+    @apply bg-bg-muted border border-border rounded-lg shadow-sm backdrop-blur-sm;
+  }
+
+  /* Skeleton shimmer */
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      hsl(var(--color-bg-muted)) 25%,
+      hsl(var(--color-bg-subtle)) 50%,
+      hsl(var(--color-bg-muted)) 75%
+    );
+    background-size: 200% 100%;
+    @apply animate-shimmer rounded;
+  }
+
+  /* Sidebar transition */
+  .sidebar-transition {
+    @apply transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)];
+  }
+}

@@ -1,0 +1,26 @@
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+python-dotenv==1.0.1
+pydantic==2.10.2
+pydantic-settings==2.6.1
+
+# Auth
+firebase-admin==6.6.0
+
+# Supabase / Postgres
+supabase>=2.20.0
+
+# Gemini
+google-genai>=1.0.0
+
+# PDF extraction
+pypdf>=5.0.0
+
+# YouTube
+google-api-python-client==2.154.0
+
+# File handling
+python-multipart==0.0.12
+
+# Rate limiting
+slowapi==0.1.9
