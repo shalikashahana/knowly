@@ -19,6 +19,7 @@ from google.genai import types
 from pypdf import PdfReader
 
 from app.core.config import settings
+from app.core.gemini_pool import run_with_gemini_rotation
 from app.core.db import (
     create_document,
     insert_chunks,
@@ -148,20 +149,21 @@ def _get_genai_client() -> genai.Client:
 
 
 def _embed_batch_with_retry(
-    client: genai.Client,
     texts: list[str],
 ) -> list[list[float]]:
-    """Call Gemini embeddings for one batch with exponential backoff on rate limits."""
+    """Call Gemini embeddings for one batch, rotating keys and backing off on rate limits."""
     delay = 1.0
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            result = client.models.embed_content(
-                model=settings.gemini_embed_model,
-                contents=texts,
-                config=types.EmbedContentConfig(
-                    output_dimensionality=EMBED_DIMENSIONS,
-                    task_type="RETRIEVAL_DOCUMENT",
-                ),
+            result = run_with_gemini_rotation(
+                lambda client: client.models.embed_content(
+                    model=settings.gemini_embed_model,
+                    contents=texts,
+                    config=types.EmbedContentConfig(
+                        output_dimensionality=EMBED_DIMENSIONS,
+                        task_type="RETRIEVAL_DOCUMENT",
+                    ),
+                )
             )
             return [list(emb.values) for emb in result.embeddings]
         except Exception as exc:
@@ -194,12 +196,11 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
 
-    client = _get_genai_client()
     all_embeddings: list[list[float]] = []
 
     for i in range(0, len(texts), EMBED_BATCH_SIZE):
         batch = texts[i : i + EMBED_BATCH_SIZE]
-        batch_vectors = _embed_batch_with_retry(client, batch)
+        batch_vectors = _embed_batch_with_retry(batch)
         all_embeddings.extend(batch_vectors)
 
     return all_embeddings

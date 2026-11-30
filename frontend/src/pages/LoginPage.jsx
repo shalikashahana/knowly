@@ -14,7 +14,7 @@
  */
 import { useState } from 'react'
 import { useNavigate, useLocation, Link } from 'react-router-dom'
-import { BrainCircuit, Mail, Lock, User, Chrome, ArrowRight, Sparkles } from 'lucide-react'
+import { BrainCircuit, Mail, Lock, User, Chrome, ArrowRight, Sparkles, FileText, PlayCircle, AudioLines } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { Button }  from '@/components/ui/Button'
@@ -42,9 +42,9 @@ function friendlyError(code) {
 /* ── Brand panel (desktop left column) ───────────────────────────────────── */
 function BrandPanel() {
   const features = [
-    { icon: '📄', text: 'Ask questions from your documents' },
-    { icon: '🎥', text: 'Find relevant YouTube tutorials instantly' },
-    { icon: '🤖', text: 'Powered by Gemini AI with source citations' },
+    { icon: FileText, text: 'Source-cited answers from your PDFs and notes' },
+    { icon: PlayCircle, text: 'Curated YouTube tutorials matched to your question' },
+    { icon: AudioLines, text: 'Real-time voice conversation with LiveKit' },
   ]
 
   return (
@@ -54,29 +54,51 @@ function BrandPanel() {
 
       {/* Logo */}
       <div className="flex items-center gap-2.5">
-        <BrainCircuit size={28} className="text-accent" />
-        <span className="text-xl font-bold text-text-primary tracking-tight">Knowly</span>
+        <div className="w-8 h-8 rounded-lg bg-accent-subtle border border-accent/20 flex items-center justify-center">
+          <BrainCircuit size={18} className="text-accent" />
+        </div>
+        <span className="text-lg font-semibold text-text-primary tracking-tight">Knowly</span>
       </div>
 
-      {/* Tagline + features */}
-      <div className="space-y-8">
+      {/* Tagline + product preview + features */}
+      <div className="space-y-7 max-w-sm">
         <div>
-          <h1 className="text-3xl font-bold text-text-primary leading-snug">
+          <h1 className="text-3xl font-bold text-text-primary tracking-tight leading-tight">
             Your documents,<br />
             <span className="text-accent">answered.</span>
           </h1>
-          <p className="mt-3 text-sm text-text-secondary leading-relaxed max-w-xs">
-            Upload any document and ask questions in plain English.
-            Knowly answers with source citations and surfaces the best
-            YouTube tutorials to help you learn.
+          <p className="mt-3 text-sm text-text-secondary leading-relaxed">
+            Upload PDFs, Markdown, or notes and ask in plain English.
+            Every answer cites exact passages and surfaces relevant tutorials.
           </p>
         </div>
 
-        <ul className="space-y-3">
-          {features.map(f => (
-            <li key={f.text} className="flex items-start gap-3 text-sm text-text-secondary">
-              <span className="text-base mt-0.5 shrink-0">{f.icon}</span>
-              {f.text}
+        {/* Mini product preview card */}
+        <div className="rounded-xl border border-border bg-bg/90 p-3.5 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between text-2xs text-text-tertiary">
+            <span className="font-medium text-text-primary">How does HNSW indexing work?</span>
+            <span className="font-mono text-accent">RAG</span>
+          </div>
+          <p className="text-xs text-text-secondary leading-relaxed">
+            HNSW builds a multi-layer proximity graph so vector similarity queries run in logarithmic time <span className="text-accent font-medium">[1]</span>.
+          </p>
+          <div className="flex items-center gap-2 pt-1">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-subtle text-accent text-2xs font-medium border border-accent/20">
+              <FileText size={10} />
+              [1] vector-notes.pdf
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bg-muted text-text-secondary text-2xs border border-border">
+              <PlayCircle size={10} />
+              3 tutorials
+            </span>
+          </div>
+        </div>
+
+        <ul className="space-y-2.5">
+          {features.map(({ icon: Icon, text }) => (
+            <li key={text} className="flex items-center gap-2.5 text-xs text-text-secondary">
+              <Icon size={14} className="text-accent shrink-0" aria-hidden="true" />
+              <span>{text}</span>
             </li>
           ))}
         </ul>
@@ -84,7 +106,7 @@ function BrandPanel() {
 
       {/* Footer */}
       <p className="text-xs text-text-tertiary">
-        © {new Date().getFullYear()} Knowly. Built with ♥
+        © {new Date().getFullYear()} Knowly
       </p>
     </div>
   )

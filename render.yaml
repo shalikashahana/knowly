@@ -9,6 +9,8 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_FALLBACK_API_KEYS
+        sync: false
       - key: GEMINI_CHAT_MODEL
         value: gemini-3.8-flash
       - key: GEMINI_EMBED_MODEL
@@ -24,4 +26,14 @@ services:
       - key: FIREBASE_SERVICE_ACCOUNT_PATH
         value: ""
       - key: ALLOWED_ORIGINS
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: LIVEKIT_AGENT_NAME
+        value: knowly-voice-agent
+      - key: AGENT_SHARED_SECRET
         sync: false

@@ -18,6 +18,13 @@ from app.core.db import (
     get_recent_messages,
     match_chunks,
 )
+from app.core.gemini_pool import (
+    _get_key_pool,
+    _is_key_failover_error,
+    advance_gemini_key,
+    get_active_gemini_client,
+    run_with_gemini_rotation,
+)
 from app.services.youtube import search_tutorials
 
 logger = logging.getLogger(__name__)
@@ -27,7 +34,11 @@ SIMILARITY_THRESHOLD = 0.55
 TOP_K_CHUNKS = 5
 HISTORY_LIMIT = 10
 EMBED_DIMENSIONS = 768
-FALLBACK_CHAT_MODELS = ("gemini-2.5-flash",)
+FALLBACK_CHAT_MODELS = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-2.5-flash",
+)
 
 
 def _candidate_chat_models() -> list[str]:
@@ -72,18 +83,19 @@ def detect_learning_intent(question: str) -> str | None:
     Ask Gemini (cheap JSON-only call) if the user wants to learn something
     or explicitly asked for videos. Returns a concise YouTube search query or None.
     """
-    client = _get_genai_client()
     for model_name in _candidate_chat_models():
         try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=question,
-                config=types.GenerateContentConfig(
-                    system_instruction=INTENT_SYSTEM_INSTRUCTION,
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                    max_output_tokens=120,
-                ),
+            resp = run_with_gemini_rotation(
+                lambda client: client.models.generate_content(
+                    model=model_name,
+                    contents=question,
+                    config=types.GenerateContentConfig(
+                        system_instruction=INTENT_SYSTEM_INSTRUCTION,
+                        response_mime_type="application/json",
+                        temperature=0.0,
+                        max_output_tokens=120,
+                    ),
+                )
             )
             raw = (resp.text or "").strip()
             data = json.loads(raw)
@@ -96,15 +108,16 @@ def detect_learning_intent(question: str) -> str | None:
 
 
 def embed_query(question: str) -> list[float]:
-    """Embed the user's question with Gemini (768 dims, RETRIEVAL_QUERY)."""
-    client = _get_genai_client()
-    result = client.models.embed_content(
-        model=settings.gemini_embed_model,
-        contents=question,
-        config=types.EmbedContentConfig(
-            output_dimensionality=EMBED_DIMENSIONS,
-            task_type="RETRIEVAL_QUERY",
-        ),
+    """Embed the user's question with Gemini (768 dims, RETRIEVAL_QUERY), rotating keys on quota limits."""
+    result = run_with_gemini_rotation(
+        lambda client: client.models.embed_content(
+            model=settings.gemini_embed_model,
+            contents=question,
+            config=types.EmbedContentConfig(
+                output_dimensionality=EMBED_DIMENSIONS,
+                task_type="RETRIEVAL_QUERY",
+            ),
+        )
     )
     return list(result.embeddings[0].values)
 
@@ -200,12 +213,21 @@ def _sse_event(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+VOICE_MODE_INSTRUCTION = (
+    "\n\nVoice Conversation Mode:\n"
+    "The user is speaking to you. Answer in a short, natural, conversational way, "
+    "2 to 4 sentences, no markdown, no bullet lists, no URLs read aloud. "
+    "If tutorial videos are found, say you found some tutorials and that they are on the screen."
+)
+
+
 def stream_rag_chat(
     *,
     user_id: str,
     conversation_id: str,
     conversation_title: str,
     question: str,
+    voice_mode: bool = False,
 ) -> Generator[str, None, None]:
     """
     Stream the RAG chat response as SSE frames:
@@ -237,46 +259,77 @@ def stream_rag_chat(
             content=question,
         )
 
-        # 5. Build prompt & stream from Gemini (with automatic model fallback on 503/429)
+        # 5. Build prompt & stream from Gemini (rotating keys on 429/quota + model fallback on 503)
         contents = _build_contents(history, sources, question)
-        client = _get_genai_client()
+
+        # In voice_mode, fetch tutorials before generating text if learning intent is detected
+        # so the spoken reply accurately mentions when tutorials were found on screen.
+        videos: list[dict[str, Any]] = []
+        videos_fetched = False
+        system_instruction = SYSTEM_INSTRUCTION
+        if voice_mode:
+            system_instruction += VOICE_MODE_INSTRUCTION
+            if youtube_query:
+                videos = search_tutorials(youtube_query, max_results=3)
+                videos_fetched = True
+                if videos:
+                    system_instruction += (
+                        "\n[Note: Tutorial videos were found for this topic and will be displayed on screen.]"
+                    )
 
         full_reply_parts: list[str] = []
         last_stream_exc: Exception | None = None
+        pool_size = max(1, len(_get_key_pool()))
+
         for model_name in _candidate_chat_models():
-            try:
-                stream = client.models.generate_content_stream(
-                    model=model_name,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        temperature=0.3,
-                    ),
-                )
-                for chunk in stream:
-                    text = getattr(chunk, "text", None)
-                    if text:
-                        full_reply_parts.append(text)
-                        yield _sse_event("token", {"text": text})
-                last_stream_exc = None
+            stream_succeeded = False
+            for _key_attempt in range(pool_size):
+                client, key_idx, total_keys = get_active_gemini_client()
+                try:
+                    stream = client.models.generate_content_stream(
+                        model=model_name,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.3,
+                        ),
+                    )
+                    for chunk in stream:
+                        text = getattr(chunk, "text", None)
+                        if text:
+                            full_reply_parts.append(text)
+                            yield _sse_event("token", {"text": text})
+                    last_stream_exc = None
+                    stream_succeeded = True
+                    break
+                except Exception as exc:
+                    last_stream_exc = exc
+                    if full_reply_parts:
+                        # Partial response already streamed to user; don't restart mid-answer
+                        raise
+                    if _is_key_failover_error(exc) and _key_attempt + 1 < total_keys:
+                        # Project-level daily FreeTier quota affects all keys in the same project;
+                        # move directly to the next fallback model instead of looping 10x.
+                        if "PerDay" in str(exc) or "FreeTier" in str(exc):
+                            logger.warning("Daily quota reached on %s; switching to fallback model", model_name)
+                            break
+                        advance_gemini_key(key_idx, total_keys)
+                        continue
+                    logger.warning("Chat stream failed on %s (%s), trying fallback", model_name, exc)
+                    break
+            if stream_succeeded:
                 break
-            except Exception as exc:
-                last_stream_exc = exc
-                if full_reply_parts:
-                    # Partial response already streamed to user; don't restart mid-answer
-                    raise
-                logger.warning("Chat stream failed on %s (%s), trying fallback", model_name, exc)
 
         if last_stream_exc is not None:
             raise last_stream_exc
 
         full_reply = "".join(full_reply_parts).strip()
 
-        # 6. Fetch YouTube tutorials after text finishes streaming
-        videos: list[dict[str, Any]] = []
+        # 6. Fetch YouTube tutorials after text finishes streaming (or emit pre-fetched ones)
         if youtube_query:
             yield _sse_event("videos_loading", {"loading": True})
-            videos = search_tutorials(youtube_query, max_results=3)
+            if not videos_fetched:
+                videos = search_tutorials(youtube_query, max_results=3)
             yield _sse_event("videos", {"videos": videos})
 
         # 7. Save assistant message with sources and videos
@@ -304,6 +357,8 @@ def stream_rag_chat(
         err_text = str(exc) or "Failed to generate response."
         if "503" in err_text or "UNAVAILABLE" in err_text:
             err_text = "The AI model is temporarily busy. Please try again in a moment."
+        elif "PerDay" in err_text or "FreeTier" in err_text:
+            err_text = "Gemini Free Tier daily quota reached (20 requests/day). Please retry later or use a key from another Google Cloud project."
         elif "429" in err_text or "RESOURCE_EXHAUSTED" in err_text:
             err_text = "AI rate limit reached. Please wait a few seconds and retry."
         yield _sse_event("error", {"message": err_text})

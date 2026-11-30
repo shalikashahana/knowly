@@ -4,21 +4,30 @@ Knowly – Backend entrypoint.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Populate os.environ from backend/.env so os.getenv("GEMINI_VOICE_API_KEY") always works
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.api.v1.router import api_router
+from app.api.v1.agent_routes import router as agent_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.documents import router as docs_router
+from app.api.v1.livekit_routes import router as livekit_router
 from app.api.v1.me import router as me_router
+from app.api.v1.voice import router as voice_router
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -29,6 +38,11 @@ logging.basicConfig(
 # ── App factory ───────────────────────────────────────────────────────────────
 
 def create_app() -> FastAPI:
+    if not (os.getenv("LIVEKIT_URL") or "").strip():
+        logging.getLogger("knowly.livekit").warning(
+            "LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET not set; /api/livekit/token will return 503 until configured."
+        )
+
     app = FastAPI(
         title="Knowly API",
         version="0.1.0",
@@ -51,7 +65,16 @@ def create_app() -> FastAPI:
     # ── Rate limiting ──────────────────────────────────────────────────────────
     # Attach the limiter to the app state so slowapi can find it
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    @app.exception_handler(RateLimitExceeded)
+    async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        retry_after = getattr(exc, "retry_after", None) or 60
+        return JSONResponse(
+            status_code=429,
+            content={"detail": f"Rate limit exceeded. Please retry after {retry_after} seconds."},
+            headers={"Retry-After": str(retry_after)},
+        )
+
     app.add_middleware(SlowAPIMiddleware)
 
     # ── CORS ──────────────────────────────────────────────────────────────────
@@ -70,6 +93,9 @@ def create_app() -> FastAPI:
     app.include_router(docs_router, prefix="/api/documents", tags=["documents"])
     app.include_router(chat_router, prefix="/api/chat", tags=["chat"])
     app.include_router(conversations_router, prefix="/api/conversations", tags=["conversations"])
+    app.include_router(voice_router, prefix="/api/voice", tags=["voice"])
+    app.include_router(livekit_router, prefix="/api/livekit", tags=["livekit"])
+    app.include_router(agent_router, prefix="/api/agent", tags=["agent"])
 
     # ── Root health (plain GET /health for Render health checks) ──────────────
     @app.get("/health", tags=["health"], summary="Health check")

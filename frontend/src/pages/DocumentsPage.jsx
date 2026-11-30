@@ -333,7 +333,7 @@ export default function DocumentsPage() {
             <Card
               key={doc.id}
               padding="md"
-              className="flex items-start justify-between gap-3 hover:border-border-strong"
+              className="flex items-start justify-between gap-3 card-interactive"
             >
               <div className="flex items-start gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-lg bg-accent-subtle flex items-center justify-center shrink-0 mt-0.5">

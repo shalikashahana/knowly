@@ -21,6 +21,7 @@ router = APIRouter()
 class ChatRequest(BaseModel):
     conversation_id: UUID | None = None
     message: str = Field(..., min_length=1, max_length=16000)
+    voice_mode: bool = False
 
 
 def _derive_title(message: str) -> str:
@@ -56,6 +57,7 @@ async def chat_stream(request: Request, body: ChatRequest, user: CurrentUser) ->
             conversation_id=conv["id"],
             conversation_title=conv.get("title", "New chat"),
             question=question,
+            voice_mode=body.voice_mode,
         ),
         media_type="text/event-stream",
         headers={

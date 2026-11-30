@@ -4,10 +4,13 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  AudioLines,
   Bot,
   ChevronDown,
   ChevronUp,
   FileText,
+  Mic,
+  MicOff,
   RotateCcw,
   Sparkles,
   Square,
@@ -17,8 +20,15 @@ import { cn } from '@/lib/cn'
 import { useAuth } from '@/contexts/AuthContext'
 import { useConversations } from '@/contexts/ConversationsContext'
 import { usePageTitle } from '@/hooks/usePageTitle'
+import { useDictation } from '@/hooks/useDictation'
+import { useToast } from '@/components/ui/Toast'
 import { MarkdownMessage } from '@/components/chat/MarkdownMessage'
 import { VideoSection } from '@/components/chat/VideoSection'
+import { VoiceOverlay } from '@/components/chat/VoiceOverlay'
+import { LiveKitVoiceOverlay } from '@/components/chat/LiveKitVoiceOverlay'
+import { unlockAudioPlayback } from '@/lib/voiceText'
+
+const VOICE_ENGINE = (import.meta.env.VITE_VOICE_ENGINE ?? 'livekit').toLowerCase()
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 
@@ -101,7 +111,8 @@ export default function ChatPage() {
   const { id: routeConvId } = useParams()
   const navigate = useNavigate()
   const { user } = useAuth()
-  const { upsertConversation, conversations } = useConversations()
+  const { upsertConversation, refreshConversations, conversations } = useConversations()
+  const { toast } = useToast()
 
   // Set page title to the active conversation name when browsing history
   const activeConv = conversations?.find(c => c.id === routeConvId)
@@ -114,6 +125,23 @@ export default function ChatPage() {
   const [errorMsg, setErrorMsg] = useState(null)
   const [lastPrompt, setLastPrompt] = useState('')
   const [showScrollBtn, setShowScrollBtn] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
+
+  const {
+    supported: dictationSupported,
+    isListening: isDictating,
+    isBlocked: dictationBlocked,
+    stop: stopDictation,
+    toggle: toggleDictation,
+  } = useDictation({
+    onTranscript: text => setInput(text),
+    onError: msg =>
+      toast({
+        title: 'Dictation',
+        description: msg,
+        variant: 'error',
+      }),
+  })
 
   const scrollContainerRef = useRef(null)
   const bottomRef = useRef(null)
@@ -195,9 +223,12 @@ export default function ChatPage() {
   }, [input])
 
   /* ── Send & stream message ───────────────────────────────────────────────── */
-  const sendMessage = async textOverride => {
+  const sendMessage = async (textOverride, { voiceMode = false } = {}) => {
     const text = (textOverride ?? input).trim()
-    if (!text || isStreaming) return
+    if (!text || isStreaming) return ''
+
+    // Stop dictation cleanly when sending a message
+    if (isDictating) stopDictation()
 
     setErrorMsg(null)
     setLastPrompt(text)
@@ -218,13 +249,20 @@ export default function ChatPage() {
 
     const controller = new AbortController()
     abortRef.current = controller
+    let timedOut = false
+    const streamTimeoutId = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, 45000)
 
     let activeConvId = routeConvId ?? null
+    let streamedReply = ''
 
     try {
       await api.streamChat({
         conversationId: activeConvId,
         message: text,
+        voiceMode,
         signal: controller.signal,
         onMeta: meta => {
           if (meta?.conversation_id) {
@@ -241,6 +279,7 @@ export default function ChatPage() {
           }
         },
         onToken: token => {
+          streamedReply += token
           setMessages(prev =>
             prev.map(m =>
               m.id === tempAiId ? { ...m, content: m.content + token } : m
@@ -274,12 +313,20 @@ export default function ChatPage() {
         },
         onError: msg => {
           setErrorMsg(msg || 'An error occurred while generating the response.')
+          setMessages(prev =>
+            prev.filter(m => !(m.id === tempAiId && !m.content))
+          )
         },
       })
     } catch (err) {
       if (err.name === 'AbortError') {
+        if (timedOut) {
+          setErrorMsg('Response timed out. Please try again.')
+        }
         setMessages(prev =>
-          prev.map(m => (m.id === tempAiId ? { ...m, streaming: false } : m))
+          prev
+            .filter(m => !(m.id === tempAiId && !m.content))
+            .map(m => (m.id === tempAiId ? { ...m, streaming: false } : m))
         )
       } else {
         setErrorMsg(err.message || 'Network error. Please check your connection and try again.')
@@ -289,12 +336,14 @@ export default function ChatPage() {
         )
       }
     } finally {
+      clearTimeout(streamTimeoutId)
       setIsStreaming(false)
       abortRef.current = null
       setMessages(prev =>
         prev.map(m => (m.id === tempAiId ? { ...m, streaming: false } : m))
       )
     }
+    return streamedReply.trim()
   }
 
   const handleStop = () => {
@@ -321,6 +370,15 @@ export default function ChatPage() {
     }
   }
 
+  /* ── Stop dictation on route change or when conversation overlay opens ───── */
+  useEffect(() => {
+    stopDictation()
+  }, [routeConvId, stopDictation])
+
+  useEffect(() => {
+    if (voiceOpen) stopDictation()
+  }, [voiceOpen, stopDictation])
+
   const showEmptyState = !loadingHistory && messages.length === 0
 
   return (
@@ -343,14 +401,14 @@ export default function ChatPage() {
           {/* Empty state */}
           {showEmptyState && (
             <div className="flex flex-col items-center justify-center flex-1 py-16 animate-fade-in">
-              <div className="w-12 h-12 rounded-xl bg-accent-subtle flex items-center justify-center mb-5">
-                <Bot size={24} className="text-accent" aria-hidden="true" />
+              <div className="w-12 h-12 rounded-2xl bg-accent-subtle border border-accent/20 flex items-center justify-center mb-5 shadow-xs">
+                <Bot size={22} className="text-accent" aria-hidden="true" />
               </div>
-              <h1 className="text-2xl font-semibold text-text-primary text-center mb-2">
+              <h1 className="text-2xl font-semibold tracking-tight text-text-primary text-center mb-2">
                 Hello, {firstName}
               </h1>
-              <p className="text-sm text-text-secondary text-center max-w-md mb-7">
-                Ask me anything — or upload documents and I&apos;ll answer from them with source citations.
+              <p className="text-sm text-text-secondary text-center max-w-md mb-7 leading-relaxed">
+                Ask a question, speak in Conversation Mode, or upload documents for source-cited answers.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg">
@@ -360,13 +418,13 @@ export default function ChatPage() {
                     type="button"
                     onClick={() => sendMessage(suggestion)}
                     className={cn(
-                      'flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-left',
-                      'border border-border bg-bg-muted/60 text-xs text-text-secondary',
-                      'hover:border-accent/50 hover:text-text-primary hover:bg-accent-subtle/60',
-                      'transition-all duration-150'
+                      'group flex items-center gap-2.5 px-3.5 py-3 rounded-xl text-left',
+                      'border border-border bg-bg-muted/70 text-xs text-text-secondary',
+                      'hover:-translate-y-0.5 hover:border-accent/50 hover:text-text-primary hover:bg-accent-subtle/60 hover:shadow-sm',
+                      'active:translate-y-0 transition-all duration-150'
                     )}
                   >
-                    <Sparkles size={13} className="text-accent shrink-0" aria-hidden="true" />
+                    <Sparkles size={13} className="text-accent shrink-0 transition-transform duration-150 group-hover:scale-110" aria-hidden="true" />
                     <span className="truncate">{suggestion}</span>
                   </button>
                 ))}
@@ -499,6 +557,70 @@ export default function ChatPage() {
             />
             <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              disabled={isStreaming || voiceOpen || !dictationSupported || dictationBlocked}
+              onClick={() => toggleDictation(input)}
+              aria-label={
+                !dictationSupported
+                  ? 'Dictation works in Chrome or Edge.'
+                  : dictationBlocked
+                  ? 'Microphone is blocked. Click the lock icon in the address bar and allow the microphone.'
+                  : isDictating
+                  ? 'Stop dictation'
+                  : 'Dictate message'
+              }
+              title={
+                !dictationSupported
+                  ? 'Dictation works in Chrome or Edge.'
+                  : dictationBlocked
+                  ? 'Microphone is blocked. Click the lock icon in the address bar and allow the microphone.'
+                  : isDictating
+                  ? 'Stop dictation'
+                  : 'Dictate message'
+              }
+              className={cn(
+                'relative rounded-xl shrink-0',
+                isDictating
+                  ? 'text-danger bg-danger/10 ring-2 ring-danger/40'
+                  : 'text-text-secondary hover:text-accent'
+              )}
+            >
+              {!dictationSupported || dictationBlocked ? (
+                <MicOff size={16} />
+              ) : (
+                <>
+                  <Mic size={16} />
+                  {isDictating && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 w-2 h-2 rounded-full bg-danger animate-ping"
+                    />
+                  )}
+                </>
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              disabled={isStreaming}
+              onClick={() => {
+                stopDictation()
+                // Unlock audio autoplay on the direct user click gesture
+                unlockAudioPlayback()
+                setVoiceOpen(true)
+              }}
+              aria-label="Start conversation"
+              title="Start conversation"
+              className="rounded-xl shrink-0 text-text-secondary hover:text-accent"
+            >
+              <AudioLines size={16} />
+            </Button>
+            <Button
+              type="button"
               variant="primary"
               size="sm"
               iconOnly
@@ -515,6 +637,34 @@ export default function ChatPage() {
           </p>
         </div>
       </div>
+
+      {/* Conversation Mode overlay (LiveKit by default, or legacy via VITE_VOICE_ENGINE=legacy) */}
+      {VOICE_ENGINE === 'legacy' ? (
+        <VoiceOverlay
+          open={voiceOpen}
+          onClose={() => setVoiceOpen(false)}
+          onSendVoiceMessage={text => sendMessage(text, { voiceMode: true })}
+        />
+      ) : (
+        <LiveKitVoiceOverlay
+          open={voiceOpen}
+          conversationId={routeConvId ?? null}
+          onConversationReady={convId => {
+            if (convId && !routeConvId) {
+              navigate(`/chat/${convId}`, { replace: true })
+            }
+          }}
+          onClose={async convId => {
+            setVoiceOpen(false)
+            await refreshConversations()
+            if (convId) {
+              api.get(`/api/conversations/${convId}/messages`).then(data => {
+                setMessages(data.messages ?? [])
+              }).catch(() => {})
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

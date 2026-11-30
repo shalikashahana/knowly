@@ -117,6 +117,7 @@ async function upload(path, formData, onProgress) {
 async function streamChat({
   conversationId,
   message,
+  voiceMode = false,
   signal,
   onMeta,
   onToken,
@@ -136,6 +137,7 @@ async function streamChat({
       body: JSON.stringify({
         conversation_id: conversationId ?? null,
         message,
+        voice_mode: Boolean(voiceMode),
       }),
       signal,
     })
@@ -200,13 +202,83 @@ async function streamChat({
   }
 }
 
+/* ── Voice Mode: STT & TTS ───────────────────────────────────────────────── */
+async function transcribeAudio(blob, filename = 'recording.webm', _retried = false) {
+  const token = await _getToken(_retried)
+  const formData = new FormData()
+  formData.append('file', blob, filename)
+
+  const res = await fetch(`${BASE_URL}/api/voice/transcribe`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  })
+
+  if (res.status === 401 && !_retried) {
+    const fresh = await _getToken(true)
+    if (fresh) return transcribeAudio(blob, filename, true)
+  }
+
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    data = null
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, data?.detail || `HTTP ${res.status}`, data)
+  }
+  return data
+}
+
+async function synthesizeSpeech(text, signal, _retried = false) {
+  const token = await _getToken(_retried)
+  const res = await fetch(`${BASE_URL}/api/voice/speak`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ text }),
+    signal,
+  })
+
+  if (res.status === 401 && !_retried) {
+    const fresh = await _getToken(true)
+    if (fresh) return synthesizeSpeech(text, signal, true)
+  }
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`
+    try {
+      const errJson = await res.json()
+      if (errJson?.detail) detail = errJson.detail
+    } catch {
+      // ignore non-JSON error
+    }
+    throw new ApiError(res.status, detail, null)
+  }
+
+  return res.blob()
+}
+
+async function getLiveKitToken(conversationId) {
+  return request('POST', '/api/livekit/token', {
+    conversation_id: conversationId ?? null,
+  })
+}
+
 /* ── Public API ───────────────────────────────────────────────────────────── */
 export const api = {
-  get:        (path)                       => request('GET',    path),
-  post:       (path, body)                 => request('POST',   path, body),
-  put:        (path, body)                 => request('PUT',    path, body),
-  patch:      (path, body)                 => request('PATCH',  path, body),
-  delete:     (path)                       => request('DELETE', path),
-  upload:     (path, formData, onProgress) => upload(path, formData, onProgress),
+  get:              (path)                       => request('GET',    path),
+  post:             (path, body)                 => request('POST',   path, body),
+  put:              (path, body)                 => request('PUT',    path, body),
+  patch:            (path, body)                 => request('PATCH',  path, body),
+  delete:           (path)                       => request('DELETE', path),
+  upload:           (path, formData, onProgress) => upload(path, formData, onProgress),
   streamChat,
+  transcribeAudio,
+  synthesizeSpeech,
+  getLiveKitToken,
 }

@@ -146,6 +146,57 @@ In **Firebase Console → Authentication → Settings → Authorized domains**, 
 
 ---
 
+## Voice Agent (LiveKit)
+
+Knowly's **Conversation Mode** uses **LiveKit Agents** + **LiveKit Inference** for real-time, full-duplex voice conversations (with automatic VAD, turn detection, and interruption handling):
+
+```mermaid
+sequenceDiagram
+  participant User as Browser (React + LiveKit)
+  participant API as FastAPI Backend
+  participant LK as LiveKit Cloud Room
+  participant Agent as Python Voice Agent
+
+  User->>API: POST /api/livekit/token (Firebase JWT)
+  API-->>User: { token, url, conversation_id }
+  User->>LK: Connect + publish mic (WebRTC)
+  LK->>Agent: Dispatch knowly-voice-agent
+  Agent->>LK: Greet user & listen
+  User->>LK: Speak question
+  Agent->>API: POST /api/agent/retrieve or /videos (X-Agent-Secret)
+  API-->>Agent: User-scoped RAG chunks / YouTube cards
+  Agent->>LK: Speak reply + publish sources/videos data
+  Agent->>API: POST /api/agent/save (save turn to Supabase)
+```
+
+### Running the Agent Locally
+```powershell
+cd agent
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+python agent.py dev
+```
+
+### Deploying the Agent to LiveKit Cloud
+1. Ensure `lk cloud auth` and `lk agent create` are complete in `agent/`.
+2. Set the agent secrets (use your **public Render URL**, never `localhost`):
+   ```powershell
+   lk agent update-secrets `
+     --secrets "KNOWLY_BACKEND_URL=https://your-backend.onrender.com" `
+     --secrets "AGENT_SHARED_SECRET=your_long_random_secret" `
+     --secrets "LIVEKIT_STT_MODEL=deepgram/nova-3" `
+     --secrets "LIVEKIT_LLM_MODEL=openai/gpt-4.1-mini" `
+     --secrets "LIVEKIT_TTS_MODEL=cartesia/sonic-3" `
+     --secrets "LIVEKIT_TTS_VOICE=9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+   ```
+3. Deploy / redeploy after changes:
+   ```powershell
+   lk agent deploy
+   ```
+
+---
+
 ## Future Improvements
 
 - **Document Management**: Support `.docx` / web URL ingestion, multi-file batch uploads, and filtering chat retrieval to specific selected documents.

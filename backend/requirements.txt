@@ -24,3 +24,6 @@ python-multipart==0.0.12
 
 # Rate limiting
 slowapi==0.1.9
+
+# LiveKit server SDK (access tokens & room dispatch)
+livekit-api>=1.0.0
