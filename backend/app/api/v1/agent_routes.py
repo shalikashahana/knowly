@@ -26,6 +26,7 @@ logger = logging.getLogger("knowly.agent_api")
 
 
 def verify_agent_secret(
+    request: Request,
     x_agent_secret: str | None = Header(default=None, alias="X-Agent-Secret"),
 ) -> None:
     expected = (os.getenv("AGENT_SHARED_SECRET") or "").strip()
@@ -35,11 +36,16 @@ def verify_agent_secret(
             detail="AGENT_SHARED_SECRET is not configured on the server.",
         )
     if not x_agent_secret or not hmac.compare_digest(x_agent_secret, expected):
-        logger.warning("Rejected /api/agent/* request: invalid or missing X-Agent-Secret")
+        logger.warning(
+            "[Agent API] Rejected %s %s: invalid or missing X-Agent-Secret",
+            request.method,
+            request.url.path,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid agent credentials.",
         )
+    logger.info("[Agent API] %s %s authenticated", request.method, request.url.path)
 
 
 router = APIRouter(dependencies=[Depends(verify_agent_secret)])

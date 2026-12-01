@@ -65,11 +65,17 @@ class KnowlyAssistant(Agent):
         self.pending_videos: list[dict] = []
 
     def _backend_url(self) -> str:
-        return (os.getenv("KNOWLY_BACKEND_URL") or "http://localhost:8000").rstrip("/")
+        url = (os.getenv("KNOWLY_BACKEND_URL") or "").strip().rstrip("/")
+        if not url:
+            raise RuntimeError("KNOWLY_BACKEND_URL environment variable is not set.")
+        return url
 
     def _agent_headers(self) -> dict[str, str]:
+        secret = (os.getenv("AGENT_SHARED_SECRET") or "").strip()
+        if not secret:
+            raise RuntimeError("AGENT_SHARED_SECRET environment variable is not set.")
         return {
-            "X-Agent-Secret": (os.getenv("AGENT_SHARED_SECRET") or "").strip(),
+            "X-Agent-Secret": secret,
             "Content-Type": "application/json",
         }
 
