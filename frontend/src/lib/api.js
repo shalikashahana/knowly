@@ -24,6 +24,13 @@ const WAKING_THRESHOLD_MS = 5_000
 function resolveApiConfig() {
   const raw = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '')
   if (raw) {
+    // Guard against accidentally pasting http://localhost:8000 into Vercel env vars
+    if (!import.meta.env.DEV && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(raw)) {
+      const msg =
+        'VITE_API_URL is set to localhost in a production build. Update VITE_API_URL in Vercel to your public Render URL and redeploy.'
+      console.error(`[Knowly] ${msg}`)
+      return { baseUrl: '', configError: msg }
+    }
     return { baseUrl: raw, configError: null }
   }
   if (import.meta.env.DEV) {
