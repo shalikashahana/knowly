@@ -5,27 +5,21 @@ The root /health is defined in main.py for quick ops checks.
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from app.core.firebase import is_firebase_configured
+
 router = APIRouter()
 
 
 class HealthResponse(BaseModel):
     status: str
     version: str = "0.1.0"
-    services: dict[str, str] = {}
+    firebase_configured: bool = False
 
 
 @router.get("", response_model=HealthResponse, summary="Versioned health check")
 async def health_check() -> HealthResponse:
-    """
-    Returns the API status and (later) the connectivity status of each
-    downstream service (Supabase, Gemini, Firebase).
-    """
+    """Returns API status and whether Firebase Admin auth is configured."""
     return HealthResponse(
         status="ok",
-        services={
-            "supabase": "not_configured",
-            "gemini":   "not_configured",
-            "firebase": "not_configured",
-            "youtube":  "not_configured",
-        },
+        firebase_configured=is_firebase_configured(),
     )

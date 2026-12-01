@@ -55,8 +55,8 @@ async def get_current_user(
     except Exception as exc:
         logger.error("Auth rejected: Firebase Admin initialization failed (%s: %s)", type(exc).__name__, exc)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Server authentication is not configured properly. Check Firebase service account.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server authentication is temporarily unavailable. Firebase credentials are not configured.",
         ) from exc
 
     token = creds.credentials

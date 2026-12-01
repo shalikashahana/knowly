@@ -19,6 +19,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.config import settings
+from app.core.firebase import init_firebase_at_startup, is_firebase_configured
 from app.core.limiter import limiter
 from app.api.v1.router import api_router
 from app.api.v1.agent_routes import router as agent_router
@@ -55,10 +56,10 @@ def _log_startup_env_warnings() -> None:
             env_logger.warning("Environment variable %s is not set.", name)
 
     sa_path = (os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH") or "").strip()
-    sa_json = (os.getenv("FIREBASE_SERVICE_ACCOUNT") or "").strip()
+    sa_json = (os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") or os.getenv("FIREBASE_SERVICE_ACCOUNT") or "").strip()
     if not sa_path and not sa_json:
         env_logger.warning(
-            "Neither FIREBASE_SERVICE_ACCOUNT_PATH nor FIREBASE_SERVICE_ACCOUNT is set."
+            "Neither FIREBASE_SERVICE_ACCOUNT_JSON nor FIREBASE_SERVICE_ACCOUNT_PATH is set."
         )
 
     if not (os.getenv("LIVEKIT_URL") or "").strip():
@@ -69,6 +70,7 @@ def _log_startup_env_warnings() -> None:
 
 def create_app() -> FastAPI:
     _log_startup_env_warnings()
+    init_firebase_at_startup()
 
     app = FastAPI(
         title="Knowly API",
@@ -127,7 +129,11 @@ def create_app() -> FastAPI:
     # ── Root health (plain GET /health for Render health checks) ──────────────
     @app.get("/health", tags=["health"], summary="Health check")
     async def health() -> dict:
-        return {"status": "ok", "version": app.version}
+        return {
+            "status": "ok",
+            "version": app.version,
+            "firebase_configured": is_firebase_configured(),
+        }
 
     return app
 
