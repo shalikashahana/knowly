@@ -6,12 +6,101 @@
  *   const data = await api.get('/api/me')
  *   const result = await api.post('/api/chat', { message: '...' })
  *
- * - Automatically attaches `Authorization: Bearer <Firebase ID token>`
- * - Throws a typed ApiError on non-2xx responses so callers can handle them
- * - getToken is injected lazily to avoid circular imports with AuthContext
+ * - Single API URL helper: reads `import.meta.env.VITE_API_URL`, strips trailing
+ *   slashes, and only falls back to http://localhost:8000 in `import.meta.env.DEV`.
+ * - In production builds without VITE_API_URL, logs an error and surfaces
+ *   `API_CONFIG_ERROR` in the UI instead of silently calling localhost.
+ * - Handles Render free-tier cold starts: shows "Waking up the server" after 5s
+ *   and allows up to 60s for the first request.
+ * - Automatically attaches `Authorization: Bearer <Firebase ID token>`.
  */
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+const FIRST_REQUEST_TIMEOUT_MS = 60_000
+const NORMAL_REQUEST_TIMEOUT_MS = 30_000
+const UPLOAD_TIMEOUT_MS = 120_000
+const WAKING_THRESHOLD_MS = 5_000
+
+/* ── Single API URL helper ────────────────────────────────────────────────── */
+function resolveApiConfig() {
+  const raw = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '')
+  if (raw) {
+    return { baseUrl: raw, configError: null }
+  }
+  if (import.meta.env.DEV) {
+    return { baseUrl: 'http://localhost:8000', configError: null }
+  }
+  const msg =
+    'VITE_API_URL is not configured for this production build. Set VITE_API_URL in Vercel Environment Variables and redeploy.'
+  console.error(`[Knowly] ${msg}`)
+  return { baseUrl: '', configError: msg }
+}
+
+const { baseUrl: BASE_URL, configError: _CONFIG_ERROR } = resolveApiConfig()
+
+export const API_CONFIG_ERROR = _CONFIG_ERROR
+
+export function getApiBaseUrl() {
+  return BASE_URL
+}
+
+export function buildApiUrl(path) {
+  if (_CONFIG_ERROR) {
+    throw new ApiError(0, _CONFIG_ERROR, null)
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  return `${BASE_URL}${normalizedPath}`
+}
+
+/* ── Cold-start / "Waking up the server" state ────────────────────────────── */
+let _serverAwake = false
+let _slowRequests = 0
+const _wakingListeners = new Set()
+
+function _notifyWaking() {
+  const waking = _slowRequests > 0
+  for (const listener of _wakingListeners) {
+    try {
+      listener(waking)
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function isServerWaking() {
+  return _slowRequests > 0
+}
+
+export function subscribeServerWaking(listener) {
+  _wakingListeners.add(listener)
+  listener(isServerWaking())
+  return () => {
+    _wakingListeners.delete(listener)
+  }
+}
+
+function _startWakingTimer() {
+  if (_serverAwake) {
+    return () => {}
+  }
+  let triggered = false
+  const timerId = setTimeout(() => {
+    triggered = true
+    _slowRequests += 1
+    _notifyWaking()
+  }, WAKING_THRESHOLD_MS)
+
+  return (serverResponded = false) => {
+    clearTimeout(timerId)
+    if (serverResponded) {
+      _serverAwake = true
+    }
+    if (triggered) {
+      _slowRequests = Math.max(0, _slowRequests - 1)
+      _notifyWaking()
+    }
+  }
+}
 
 /* ── Token getter — set once at app boot by AuthProvider ──────────────────── */
 let _getToken = async () => null
@@ -24,14 +113,15 @@ export function setTokenGetter(fn) {
 export class ApiError extends Error {
   constructor(status, message, body) {
     super(message)
-    this.name    = 'ApiError'
-    this.status  = status
-    this.body    = body
+    this.name   = 'ApiError'
+    this.status = status
+    this.body   = body
   }
 }
 
 /* ── Core fetch wrapper ───────────────────────────────────────────────────── */
 async function request(method, path, body, _retried = false) {
+  const url = buildApiUrl(path)
   const token = await _getToken(_retried)
 
   const headers = {
@@ -39,11 +129,37 @@ async function request(method, path, body, _retried = false) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  })
+  const controller = new AbortController()
+  const timeoutMs = _serverAwake ? NORMAL_REQUEST_TIMEOUT_MS : FIRST_REQUEST_TIMEOUT_MS
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  const stopWaking = _startWakingTimer()
+  let res
+  try {
+    res = await fetch(url, {
+      method,
+      headers,
+      signal: controller.signal,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    })
+    stopWaking(true)
+  } catch (err) {
+    stopWaking(false)
+    if (err.name === 'AbortError' && timedOut) {
+      throw new ApiError(
+        408,
+        'The server took too long to respond. If it was sleeping, please try again in a moment.',
+        null
+      )
+    }
+    throw new ApiError(0, err.message || 'Network error while contacting the server.', null)
+  } finally {
+    clearTimeout(timeoutId)
+  }
 
   // Retry once with a force-refreshed token if the backend returned 401
   if (res.status === 401 && !_retried) {
@@ -75,14 +191,18 @@ async function request(method, path, body, _retried = false) {
 
 /* ── Multipart upload with progress (XMLHttpRequest) ──────────────────────── */
 async function upload(path, formData, onProgress) {
+  const url = buildApiUrl(path)
   const token = await _getToken()
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', `${BASE_URL}${path}`)
+    xhr.open('POST', url)
+    xhr.timeout = UPLOAD_TIMEOUT_MS
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`)
     }
+
+    const stopWaking = _startWakingTimer()
 
     xhr.upload.onprogress = evt => {
       if (evt.lengthComputable && typeof onProgress === 'function') {
@@ -91,6 +211,7 @@ async function upload(path, formData, onProgress) {
     }
 
     xhr.onload = () => {
+      stopWaking(true)
       let data
       try {
         data = JSON.parse(xhr.responseText)
@@ -108,7 +229,16 @@ async function upload(path, formData, onProgress) {
       }
     }
 
-    xhr.onerror = () => reject(new ApiError(0, 'Network error during upload', null))
+    xhr.ontimeout = () => {
+      stopWaking(false)
+      reject(new ApiError(408, 'Upload timed out. Please try again.', null))
+    }
+
+    xhr.onerror = () => {
+      stopWaking(false)
+      reject(new ApiError(0, 'Network error during upload', null))
+    }
+
     xhr.send(formData)
   })
 }
@@ -126,9 +256,11 @@ async function streamChat({
   onDone,
   onError,
 }) {
+  const url = buildApiUrl('/api/chat')
+
   const doFetch = async (forceRefresh = false) => {
     const token = await _getToken(forceRefresh)
-    return fetch(`${BASE_URL}/api/chat`, {
+    return fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -143,9 +275,17 @@ async function streamChat({
     })
   }
 
-  let res = await doFetch(false)
-  if (res.status === 401) {
-    res = await doFetch(true)
+  const stopWaking = _startWakingTimer()
+  let res
+  try {
+    res = await doFetch(false)
+    if (res.status === 401) {
+      res = await doFetch(true)
+    }
+    stopWaking(true)
+  } catch (err) {
+    stopWaking(false)
+    throw err
   }
 
   if (!res.ok) {
@@ -204,15 +344,24 @@ async function streamChat({
 
 /* ── Voice Mode: STT & TTS ───────────────────────────────────────────────── */
 async function transcribeAudio(blob, filename = 'recording.webm', _retried = false) {
+  const url = buildApiUrl('/api/voice/transcribe')
   const token = await _getToken(_retried)
   const formData = new FormData()
   formData.append('file', blob, filename)
 
-  const res = await fetch(`${BASE_URL}/api/voice/transcribe`, {
-    method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: formData,
-  })
+  const stopWaking = _startWakingTimer()
+  let res
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    })
+    stopWaking(true)
+  } catch (err) {
+    stopWaking(false)
+    throw err
+  }
 
   if (res.status === 401 && !_retried) {
     const fresh = await _getToken(true)
@@ -233,16 +382,26 @@ async function transcribeAudio(blob, filename = 'recording.webm', _retried = fal
 }
 
 async function synthesizeSpeech(text, signal, _retried = false) {
+  const url = buildApiUrl('/api/voice/speak')
   const token = await _getToken(_retried)
-  const res = await fetch(`${BASE_URL}/api/voice/speak`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ text }),
-    signal,
-  })
+
+  const stopWaking = _startWakingTimer()
+  let res
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ text }),
+      signal,
+    })
+    stopWaking(true)
+  } catch (err) {
+    stopWaking(false)
+    throw err
+  }
 
   if (res.status === 401 && !_retried) {
     const fresh = await _getToken(true)

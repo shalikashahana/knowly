@@ -14,8 +14,10 @@ from google.genai import types
 from app.core.config import settings
 from app.core.db import (
     create_message,
+    get_document_chunks,
     get_documents_by_ids,
     get_recent_messages,
+    list_documents,
     match_chunks,
 )
 from app.core.gemini_pool import (
@@ -30,7 +32,7 @@ from app.services.youtube import search_tutorials
 logger = logging.getLogger(__name__)
 
 # ── RAG Chat Constants ────────────────────────────────────────────────────────
-SIMILARITY_THRESHOLD = 0.55
+SIMILARITY_THRESHOLD = 0.40
 TOP_K_CHUNKS = 5
 HISTORY_LIMIT = 10
 EMBED_DIMENSIONS = 768
@@ -125,8 +127,40 @@ def embed_query(question: str) -> list[float]:
 def retrieve_context(question: str, user_id: str) -> list[dict[str, Any]]:
     """
     Find top-K matching chunks for `user_id` above SIMILARITY_THRESHOLD.
+    If the user asks to summarize a specific document (or their documents),
+    ensures chunks from that document are retrieved even if query similarity is low.
     Returns numbered source dicts ready for prompting and UI display.
     """
+    q_lower = question.lower()
+    is_summary_request = any(w in q_lower for w in ("summarize", "summary", "overview", "key points", "takeaways"))
+
+    # Check if the question explicitly references a ready document by title or file_name
+    if is_summary_request:
+        user_docs = [d for d in list_documents(user_id) if d.get("status") == "ready"]
+        matched_doc = None
+        for d in user_docs:
+            title = (d.get("title") or "").strip().lower()
+            fname = (d.get("file_name") or "").strip().lower()
+            if (title and title in q_lower) or (fname and fname in q_lower):
+                matched_doc = d
+                break
+
+        if matched_doc:
+            doc_chunks = get_document_chunks(matched_doc["id"], user_id, limit=TOP_K_CHUNKS)
+            if doc_chunks:
+                doc_title = matched_doc.get("file_name") or matched_doc.get("title") or "Document"
+                return [
+                    {
+                        "number": idx,
+                        "chunk_id": c.get("id"),
+                        "document_id": matched_doc["id"],
+                        "title": doc_title,
+                        "content": c.get("content", ""),
+                        "similarity": 1.0,
+                    }
+                    for idx, c in enumerate(doc_chunks, start=1)
+                ]
+
     query_vec = embed_query(question)
     raw_matches = match_chunks(
         query_embedding=query_vec,
@@ -138,6 +172,8 @@ def retrieve_context(question: str, user_id: str) -> list[dict[str, Any]]:
         m for m in raw_matches
         if (m.get("similarity") or 0.0) >= SIMILARITY_THRESHOLD
     ]
+    if not filtered and is_summary_request and raw_matches:
+        filtered = raw_matches[:TOP_K_CHUNKS]
     if not filtered:
         return []
 

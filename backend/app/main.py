@@ -37,11 +37,38 @@ logging.basicConfig(
 
 # ── App factory ───────────────────────────────────────────────────────────────
 
-def create_app() -> FastAPI:
+def _log_startup_env_warnings() -> None:
+    """Warn at startup if required environment variables are missing (never log secret values)."""
+    env_logger = logging.getLogger("knowly.startup")
+
+    checks = [
+        ("GEMINI_API_KEY", settings.gemini_api_key or os.getenv("GEMINI_API_KEY", "")),
+        ("GEMINI_EMBED_MODEL", os.getenv("GEMINI_EMBED_MODEL", "")),
+        ("GEMINI_CHAT_MODEL", os.getenv("GEMINI_CHAT_MODEL", "")),
+        ("SUPABASE_URL", settings.supabase_url or os.getenv("SUPABASE_URL", "")),
+        ("SUPABASE_SERVICE_ROLE_KEY", settings.supabase_service_role_key or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")),
+        ("YOUTUBE_API_KEY", settings.youtube_api_key or os.getenv("YOUTUBE_API_KEY", "")),
+        ("ALLOWED_ORIGINS", os.getenv("ALLOWED_ORIGINS", "")),
+    ]
+    for name, val in checks:
+        if not (val or "").strip():
+            env_logger.warning("Environment variable %s is not set.", name)
+
+    sa_path = (os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH") or "").strip()
+    sa_json = (os.getenv("FIREBASE_SERVICE_ACCOUNT") or "").strip()
+    if not sa_path and not sa_json:
+        env_logger.warning(
+            "Neither FIREBASE_SERVICE_ACCOUNT_PATH nor FIREBASE_SERVICE_ACCOUNT is set."
+        )
+
     if not (os.getenv("LIVEKIT_URL") or "").strip():
         logging.getLogger("knowly.livekit").warning(
             "LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET not set; /api/livekit/token will return 503 until configured."
         )
+
+
+def create_app() -> FastAPI:
+    _log_startup_env_warnings()
 
     app = FastAPI(
         title="Knowly API",

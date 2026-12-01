@@ -100,21 +100,67 @@ def update_document_status(
     user_id: str,
     status: str,
     chunk_count: int | None = None,
+    error_message: str | None = None,
+    summary: str | None = None,
 ) -> dict[str, Any] | None:
-    """Update a document's processing status and optional chunk count."""
+    """Update a document's processing status and optional metadata."""
     sb = get_supabase()
     payload: dict[str, Any] = {"status": status}
     if chunk_count is not None:
         payload["chunk_count"] = chunk_count
+    if error_message is not None:
+        payload["error_message"] = error_message
+    if summary is not None:
+        payload["summary"] = summary
 
+    try:
+        res = (
+            sb.table("documents")
+            .update(payload)
+            .eq("id", document_id)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        return res.data[0] if res.data else None
+    except Exception as exc:
+        # Gracefully fall back if schema.sql hasn't been re-run for optional columns yet
+        msg = str(exc)
+        if ("error_message" in msg or "summary" in msg) and (
+            "PGRST204" in msg or "column" in msg.lower()
+        ):
+            fallback_payload = {
+                k: v for k, v in payload.items() if k not in ("error_message", "summary")
+            }
+            if not fallback_payload:
+                return None
+            res = (
+                sb.table("documents")
+                .update(fallback_payload)
+                .eq("id", document_id)
+                .eq("user_id", user_id)
+                .execute()
+            )
+            return res.data[0] if res.data else None
+        raise
+
+
+def get_document_chunks(
+    document_id: str,
+    user_id: str,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Fetch the first `limit` chunks of a specific document ordered by chunk_index."""
+    sb = get_supabase()
     res = (
-        sb.table("documents")
-        .update(payload)
-        .eq("id", document_id)
+        sb.table("chunks")
+        .select("id, document_id, content, chunk_index")
+        .eq("document_id", document_id)
         .eq("user_id", user_id)
+        .order("chunk_index", desc=False)
+        .limit(limit)
         .execute()
     )
-    return res.data[0] if res.data else None
+    return res.data or []
 
 
 def delete_document(document_id: str, user_id: str) -> bool:

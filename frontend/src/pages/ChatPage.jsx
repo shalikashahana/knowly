@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   AlertCircle,
   ArrowDown,
@@ -109,6 +109,7 @@ function SourceChips({ sources }) {
 /* ── Main ChatPage ────────────────────────────────────────────────────────── */
 export default function ChatPage() {
   const { id: routeConvId } = useParams()
+  const location = useLocation()
   const navigate = useNavigate()
   const { user } = useAuth()
   const { upsertConversation, refreshConversations, conversations } = useConversations()
@@ -126,6 +127,7 @@ export default function ChatPage() {
   const [lastPrompt, setLastPrompt] = useState('')
   const [showScrollBtn, setShowScrollBtn] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const [readyDocs, setReadyDocs] = useState([])
 
   const {
     supported: dictationSupported,
@@ -150,6 +152,7 @@ export default function ChatPage() {
   const userScrolledUpRef = useRef(false)
   // Prevents reloading history from DB right when a new conversation URL is pushed mid-stream
   const skipNextFetchRef = useRef(false)
+  const sendMessageRef = useRef(null)
 
   const firstName =
     user?.displayName?.split(' ')[0] ||
@@ -253,7 +256,7 @@ export default function ChatPage() {
     const streamTimeoutId = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, 45000)
+    }, 65000)
 
     let activeConvId = routeConvId ?? null
     let streamedReply = ''
@@ -345,6 +348,15 @@ export default function ChatPage() {
     }
     return streamedReply.trim()
   }
+  sendMessageRef.current = sendMessage
+
+  useEffect(() => {
+    const incomingPrompt = location.state?.prompt
+    if (incomingPrompt && typeof incomingPrompt === 'string') {
+      navigate(location.pathname, { replace: true, state: null })
+      sendMessageRef.current?.(incomingPrompt)
+    }
+  }, [location.state, location.pathname, navigate])
 
   const handleStop = () => {
     abortRef.current?.abort()
@@ -379,6 +391,34 @@ export default function ChatPage() {
     if (voiceOpen) stopDictation()
   }, [voiceOpen, stopDictation])
 
+  const suggestions = useMemo(() => {
+    const latestReady = readyDocs[0]
+    if (!latestReady) return SUGGESTIONS
+    const docName = latestReady.title || latestReady.file_name
+    return [
+      `Summarize "${docName}" using its key points`,
+      ...SUGGESTIONS.slice(1),
+    ]
+  }, [readyDocs])
+
+  useEffect(() => {
+    if (routeConvId) return
+    let cancelled = false
+    api
+      .get('/api/documents')
+      .then(data => {
+        if (!cancelled) {
+          setReadyDocs((data.documents ?? []).filter(d => d.status === 'ready'))
+        }
+      })
+      .catch(() => {
+        // Non-blocking: keep default suggestions if documents can't be fetched
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [routeConvId])
+
   const showEmptyState = !loadingHistory && messages.length === 0
 
   return (
@@ -412,7 +452,7 @@ export default function ChatPage() {
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg">
-                {SUGGESTIONS.map(suggestion => (
+                {suggestions.map(suggestion => (
                   <button
                     key={suggestion}
                     type="button"

@@ -208,30 +208,77 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 # ── Step 4: Store (Orchestrator) ──────────────────────────────────────────────
 
-def ingest_document(
+def _friendly_ingest_error(exc: Exception) -> str:
+    """Convert raw ingestion exceptions into a concise, user-friendly reason."""
+    raw = str(exc) or type(exc).__name__
+    low = raw.lower()
+    if any(t in low for t in ("429", "resource_exhausted", "quota", "perday", "freetier")):
+        return "Gemini quota exceeded. Please wait a moment or check your API key."
+    if any(t in low for t in ("api_key_invalid", "401", "403", "permission_denied")):
+        return "Gemini API key is invalid or unauthorized."
+    if "no extractable text" in low or "scanned image" in low:
+        return "PDF has no extractable text (it may be a scanned image)."
+    if "too large" in low:
+        return "File is too large. Maximum allowed size is 10 MB."
+    if "empty" in low:
+        return "The uploaded file is empty."
+    if "404" in low and "model" in low:
+        return f"Gemini model '{settings.gemini_embed_model}' was not found."
+    return raw[:300]
+
+
+def generate_document_summary(chunks: list[str], title: str) -> str | None:
+    """
+    Best-effort concise 2-sentence summary generated from the first few chunks.
+    Never raises — returns None if Gemini is unavailable or rate-limited.
+    """
+    if not chunks:
+        return None
+    excerpt = "\n\n".join(chunks[:4])[:6000]
+    prompt = (
+        f"Summarize the document titled '{title}' in 1-2 clear, concise sentences "
+        "based strictly on these excerpts:\n\n"
+        f"{excerpt}"
+    )
+    candidate_models = [settings.gemini_chat_model, "gemini-2.5-flash", "gemini-2.0-flash"]
+    seen: list[str] = []
+    for model_name in candidate_models:
+        if not model_name or model_name in seen:
+            continue
+        seen.append(model_name)
+        try:
+            resp = run_with_gemini_rotation(
+                lambda client: client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.2,
+                        max_output_tokens=140,
+                    ),
+                )
+            )
+            summary = (resp.text or "").strip()
+            if summary:
+                return summary[:500]
+        except Exception as exc:
+            logger.warning("Summary generation skipped on %s: %s", model_name, exc)
+    return None
+
+
+def process_document_background(
     *,
+    doc_id: str,
     user_id: str,
     file_name: str,
     file_bytes: bytes,
     title: str | None = None,
 ) -> dict[str, Any]:
     """
-    RAG Step 4 (Store):
-    Run the full Extract -> Chunk -> Embed -> Store pipeline for an uploaded file.
-    Creates a `documents` row first with status='processing', then saves all
-    chunk vectors to Supabase and marks the document 'ready' (or 'failed' on error).
+    Run Extract -> Chunk -> Embed -> Store for an already-created document row.
+    Updates status to 'ready' (and best-effort generates a short summary) or
+    'failed' with a friendly `error_message`.
     """
     clean_title = title or Path(file_name).stem
-
-    # Create document record first so we have a document_id for chunks
-    doc = create_document(
-        user_id=user_id,
-        title=clean_title,
-        file_name=file_name,
-        status="processing",
-    )
-    doc_id = doc["id"]
-
     try:
         # 1. Extract text
         text = extract_text(file_bytes, file_name)
@@ -265,16 +312,64 @@ def ingest_document(
             status="ready",
             chunk_count=len(chunks),
         )
-        return updated or {**doc, "status": "ready", "chunk_count": len(chunks)}
 
-    except Exception:
-        # Mark document as failed so the user sees accurate status in the UI
+        # 5. Best-effort short summary (non-blocking for ready status)
+        summary = generate_document_summary(chunks, clean_title)
+        if summary:
+            updated_with_summary = update_document_status(
+                document_id=doc_id,
+                user_id=user_id,
+                status="ready",
+                summary=summary,
+            )
+            if updated_with_summary:
+                updated = updated_with_summary
+
+        return updated or {"id": doc_id, "status": "ready", "chunk_count": len(chunks)}
+
+    except Exception as exc:
+        friendly = _friendly_ingest_error(exc)
+        logger.warning("Document %s failed processing: %s", doc_id, friendly)
         try:
             update_document_status(
                 document_id=doc_id,
                 user_id=user_id,
                 status="failed",
+                error_message=friendly,
             )
         except Exception:
             logger.exception("Failed to update document %s status to 'failed'", doc_id)
         raise
+
+
+def ingest_document(
+    *,
+    user_id: str,
+    file_name: str,
+    file_bytes: bytes,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """
+    RAG Step 4 (Store):
+    Run the full Extract -> Chunk -> Embed -> Store pipeline for an uploaded file.
+    Creates a `documents` row first with status='processing', then saves all
+    chunk vectors to Supabase and marks the document 'ready' (or 'failed' on error).
+    """
+    clean_title = title or Path(file_name).stem
+
+    # Create document record first so we have a document_id for chunks
+    doc = create_document(
+        user_id=user_id,
+        title=clean_title,
+        file_name=file_name,
+        status="processing",
+    )
+    doc_id = doc["id"]
+
+    return process_document_background(
+        doc_id=doc_id,
+        user_id=user_id,
+        file_name=file_name,
+        file_bytes=file_bytes,
+        title=clean_title,
+    )

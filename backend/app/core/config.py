@@ -9,6 +9,12 @@ from typing import Annotated
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:4173",
+    "https://knowly-seven.vercel.app",
+]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -20,7 +26,7 @@ class Settings(BaseSettings):
 
     # ── Gemini ────────────────────────────────────────────────────────────────
     gemini_api_key: str = ""
-    gemini_chat_model: str = "gemini-1.5-pro"
+    gemini_chat_model: str = "gemini-2.5-flash"
     gemini_embed_model: str = "text-embedding-004"
 
     # ── Supabase ──────────────────────────────────────────────────────────────
@@ -35,17 +41,28 @@ class Settings(BaseSettings):
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     # Stored as a comma-separated string in .env; parsed into a list below.
-    allowed_origins: Annotated[list[str], NoDecode] = [
-        "http://localhost:5173",
-        "http://localhost:4173",
-    ]
+    allowed_origins: Annotated[list[str], NoDecode] = list(DEFAULT_ALLOWED_ORIGINS)
+
+    @field_validator("gemini_chat_model", mode="before")
+    @classmethod
+    def _default_chat_model(cls, v: str | None) -> str:
+        cleaned = (v or "").strip()
+        return cleaned or "gemini-2.5-flash"
+
+    @field_validator("gemini_embed_model", mode="before")
+    @classmethod
+    def _default_embed_model(cls, v: str | None) -> str:
+        cleaned = (v or "").strip()
+        return cleaned or "text-embedding-004"
 
     @field_validator("allowed_origins", mode="before")
     @classmethod
     def _parse_origins(cls, v: str | list[str]) -> list[str]:
         if isinstance(v, list):
-            return v
-        return [origin.strip() for origin in v.split(",") if origin.strip()]
+            parsed = [origin.strip().rstrip("/") for origin in v if origin and origin.strip()]
+        else:
+            parsed = [origin.strip().rstrip("/") for origin in v.split(",") if origin.strip()]
+        return parsed or list(DEFAULT_ALLOWED_ORIGINS)
 
 
 settings = Settings()

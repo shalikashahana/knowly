@@ -8,14 +8,20 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 -- 2. Documents table
 CREATE TABLE IF NOT EXISTS public.documents (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id     TEXT NOT NULL,
-    title       TEXT,
-    file_name   TEXT,
-    status      TEXT NOT NULL DEFAULT 'processing',
-    chunk_count INT NOT NULL DEFAULT 0,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       TEXT NOT NULL,
+    title         TEXT,
+    file_name     TEXT,
+    status        TEXT NOT NULL DEFAULT 'processing',
+    chunk_count   INT NOT NULL DEFAULT 0,
+    error_message TEXT,
+    summary       TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Safe migrations if documents table already exists
+ALTER TABLE public.documents ADD COLUMN IF NOT EXISTS error_message TEXT;
+ALTER TABLE public.documents ADD COLUMN IF NOT EXISTS summary TEXT;
 
 -- 3. Chunks table (768-dim for Gemini text-embedding-004)
 CREATE TABLE IF NOT EXISTS public.chunks (

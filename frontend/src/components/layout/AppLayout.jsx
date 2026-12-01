@@ -5,7 +5,9 @@ import {
   PanelLeft, Plus, X, BrainCircuit,
   LogOut, Moon, Sun, ChevronUp,
   Pencil, Trash2, Check,
+  AlertCircle, Loader2,
 } from 'lucide-react'
+import { API_CONFIG_ERROR, isServerWaking, subscribeServerWaking } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuth } from '@/contexts/AuthContext'
@@ -52,7 +54,12 @@ function groupConversations(conversations) {
 export function AppLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [mobileOpen,  setMobileOpen]  = useState(false)
+  const [serverWaking, setServerWaking] = useState(() => isServerWaking())
   const location = useLocation()
+
+  useEffect(() => {
+    return subscribeServerWaking(setServerWaking)
+  }, [])
 
   useEffect(() => { setMobileOpen(false) }, [location.pathname])
 
@@ -85,6 +92,25 @@ export function AppLayout({ children }) {
           onToggleSidebar={() => setSidebarOpen(o => !o)}
           onOpenMobile={() => setMobileOpen(true)}
         />
+        {API_CONFIG_ERROR && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 px-4 py-2 bg-danger/10 border-b border-danger/20 text-xs text-danger shrink-0"
+          >
+            <AlertCircle size={14} className="shrink-0" />
+            <span>{API_CONFIG_ERROR}</span>
+          </div>
+        )}
+        {!API_CONFIG_ERROR && serverWaking && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-center gap-2 px-4 py-1.5 bg-accent-subtle border-b border-accent/20 text-xs text-accent shrink-0"
+          >
+            <Loader2 size={13} className="animate-spin shrink-0" />
+            <span>Waking up the server, please wait…</span>
+          </div>
+        )}
         <main className="flex-1 overflow-hidden flex flex-col">{children}</main>
       </div>
     </div>

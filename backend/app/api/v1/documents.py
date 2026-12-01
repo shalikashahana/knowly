@@ -9,30 +9,51 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile, status
 
-from app.core.db import delete_document, list_documents
+from app.core.db import create_document, delete_document, list_documents
 from app.core.deps import CurrentUser
 from app.core.limiter import limiter
 from app.services.rag_ingest import (
     ALLOWED_EXTENSIONS,
     MAX_FILE_SIZE_BYTES,
-    ingest_document,
+    process_document_background,
 )
 
 router = APIRouter()
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, summary="Upload and index a document")
+def _run_background_ingest(
+    *,
+    doc_id: str,
+    user_id: str,
+    file_name: str,
+    file_bytes: bytes,
+) -> None:
+    try:
+        process_document_background(
+            doc_id=doc_id,
+            user_id=user_id,
+            file_name=file_name,
+            file_bytes=file_bytes,
+        )
+    except Exception:
+        # Error already persisted on the document row as status='failed' + error_message
+        pass
+
+
+@router.post("", status_code=status.HTTP_202_ACCEPTED, summary="Upload and index a document")
 @limiter.limit("10/minute")
 async def upload_document(
     request: Request,
+    background_tasks: BackgroundTasks,
     user: CurrentUser,
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
     """
-    Accepts PDF, TXT, or MD files up to 10 MB, extracts text, chunks it,
-    embeds with Gemini, and stores vectors in Supabase pgvector.
+    Accepts PDF, TXT, or MD files up to 10 MB, creates a 'processing' document
+    record immediately, and runs Extract -> Chunk -> Embed -> Store in the
+    background so large files never hit a request timeout.
     """
     file_name = file.filename or "untitled"
     ext = Path(file_name).suffix.lower()
@@ -54,23 +75,22 @@ async def upload_document(
             detail="File is too large. Maximum allowed size is 10 MB.",
         )
 
-    try:
-        doc = ingest_document(
-            user_id=user.uid,
-            file_name=file_name,
-            file_bytes=file_bytes,
-        )
-        return {"document": doc}
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to process document: {exc}",
-        )
+    clean_title = Path(file_name).stem
+    doc = create_document(
+        user_id=user.uid,
+        title=clean_title,
+        file_name=file_name,
+        status="processing",
+    )
+
+    background_tasks.add_task(
+        _run_background_ingest,
+        doc_id=doc["id"],
+        user_id=user.uid,
+        file_name=file_name,
+        file_bytes=file_bytes,
+    )
+    return {"document": doc}
 
 
 @router.get("", summary="List my documents")

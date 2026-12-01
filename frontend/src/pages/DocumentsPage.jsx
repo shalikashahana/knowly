@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   CheckCircle2,
   FileText,
   Loader2,
+  Sparkles,
   Trash2,
   Upload,
   FilePlus2,
@@ -57,8 +59,10 @@ function StatusBadge({ status }) {
 }
 
 export default function DocumentsPage() {
+  const navigate = useNavigate()
   const { toast } = useToast()
   const fileInputRef = useRef(null)
+  const prevStatusesRef = useRef(new Map())
   usePageTitle('Documents')
 
   const [documents, setDocuments] = useState([])
@@ -77,24 +81,69 @@ export default function DocumentsPage() {
   const [docToDelete, setDocToDelete] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  const fetchDocuments = useCallback(async () => {
-    try {
-      const data = await api.get('/api/documents')
-      setDocuments(data.documents ?? [])
-    } catch (err) {
-      toast({
-        title: 'Could not load documents',
-        description: err.message,
-        variant: 'error',
-      })
-    } finally {
-      setIsLoading(false)
-    }
-  }, [toast])
+  const syncDocuments = useCallback(
+    (nextDocs, notifyTransitions = false) => {
+      if (notifyTransitions) {
+        for (const doc of nextDocs) {
+          const prevStatus = prevStatusesRef.current.get(doc.id)
+          if (prevStatus === 'processing' && doc.status === 'ready') {
+            toast({
+              title: 'Document indexed',
+              description: `${doc.title || doc.file_name} (${doc.chunk_count ?? 0} chunks) is ready.`,
+              variant: 'success',
+            })
+          } else if (prevStatus === 'processing' && doc.status === 'failed') {
+            toast({
+              title: 'Processing failed',
+              description: doc.error_message || `${doc.title || doc.file_name} could not be processed.`,
+              variant: 'error',
+            })
+          }
+        }
+      }
+      const nextMap = new Map()
+      for (const doc of nextDocs) {
+        nextMap.set(doc.id, doc.status)
+      }
+      prevStatusesRef.current = nextMap
+      setDocuments(nextDocs)
+    },
+    [toast]
+  )
+
+  const fetchDocuments = useCallback(
+    async ({ notifyTransitions = false, silent = false } = {}) => {
+      try {
+        const data = await api.get('/api/documents')
+        syncDocuments(data.documents ?? [], notifyTransitions)
+      } catch (err) {
+        if (!silent) {
+          toast({
+            title: 'Could not load documents',
+            description: err.message,
+            variant: 'error',
+          })
+        }
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [syncDocuments, toast]
+  )
 
   useEffect(() => {
     fetchDocuments()
   }, [fetchDocuments])
+
+  const hasProcessing = documents.some(d => d.status === 'processing')
+
+  useEffect(() => {
+    if (!hasProcessing) return undefined
+    const timer = setInterval(() => {
+      fetchDocuments({ notifyTransitions: true, silent: true })
+    }, 2500)
+    return () => clearInterval(timer)
+  }, [hasProcessing, fetchDocuments])
 
   const handleFile = async file => {
     if (!file) return
@@ -135,13 +184,23 @@ export default function DocumentsPage() {
         }
       })
 
-      setUploadState({ status: 'ready', fileName: file.name, progress: 100, error: null })
-      toast({
-        title: 'Document indexed',
-        description: `${file.name} (${res.document?.chunk_count ?? 0} chunks) is ready.`,
-        variant: 'success',
-      })
-      await fetchDocuments()
+      const uploadedDoc = res.document
+      if (uploadedDoc?.status === 'ready') {
+        setUploadState({ status: 'ready', fileName: file.name, progress: 100, error: null })
+        toast({
+          title: 'Document indexed',
+          description: `${file.name} (${uploadedDoc.chunk_count ?? 0} chunks) is ready.`,
+          variant: 'success',
+        })
+      } else {
+        setUploadState({ status: 'idle', fileName: '', progress: 0, error: null })
+        toast({
+          title: 'Processing started',
+          description: `${file.name} is being indexed in the background.`,
+          variant: 'default',
+        })
+      }
+      await fetchDocuments({ notifyTransitions: true })
     } catch (err) {
       setUploadState({
         status: 'failed',
@@ -356,6 +415,34 @@ export default function DocumentsPage() {
                       {formatDate(doc.created_at)}
                     </span>
                   </div>
+                  {doc.status === 'failed' && doc.error_message && (
+                    <p className="mt-2 text-xs text-danger leading-relaxed">
+                      {doc.error_message}
+                    </p>
+                  )}
+                  {doc.status === 'ready' && doc.summary && (
+                    <p className="mt-2 text-xs text-text-secondary leading-relaxed line-clamp-3">
+                      {doc.summary}
+                    </p>
+                  )}
+                  {doc.status === 'ready' && (
+                    <div className="mt-2.5">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leftIcon={<Sparkles size={12} />}
+                        onClick={() =>
+                          navigate('/chat', {
+                            state: {
+                              prompt: `Summarize "${doc.title || doc.file_name}" using its key points and cite sources.`,
+                            },
+                          })
+                        }
+                      >
+                        Summarize
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
 
